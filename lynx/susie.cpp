@@ -71,6 +71,8 @@ ULONG cycles_used=0;
 CSusie::CSusie(CSystem& parent)
    :mSystem(parent)
 {
+   mHQuadOff=0;
+
    Reset();
 }
 
@@ -344,6 +346,31 @@ bool CSusie::ContextLoad(LSS_FILE *fp)
 
    if(!lss_read(&mJOYSTICK,sizeof(TJOYSTICK),1,fp)) return 0;
    if(!lss_read(&mSWITCHES,sizeof(TSWITCHES),1,fp)) return 0;
+
+   return 1;
+}
+
+// What ContextSave() leaves out of the chip: the sign of the factor CD, taken
+// when MATHC is written and used by the multiply that writing MATHA starts
+// (mMATHABCD keeps its magnitude), and the direction PaintSprites() keeps
+// from one sprite to the next.
+bool CSusie::ContextSaveExtra(LSS_FILE *fp)
+{
+   if(!lss_printf(fp,"CSusie::ContextSaveExtra")) return 0;
+
+   if(!lss_write(&mMATHCD_sign,sizeof(int),1,fp)) return 0;
+   if(!lss_write(&mHQuadOff,sizeof(int),1,fp)) return 0;
+
+   return 1;
+}
+
+bool CSusie::ContextLoadExtra(LSS_FILE *fp)
+{
+   // A state that ends before this block leaves all of it as it is.
+   if(!lss_block(fp,"CSusie::ContextSaveExtra")) return 1;
+
+   if(!lss_read(&mMATHCD_sign,sizeof(int),1,fp)) return 0;
+   if(!lss_read(&mHQuadOff,sizeof(int),1,fp)) return 0;
 
    return 1;
 }
@@ -691,7 +718,10 @@ ULONG CSusie::PaintSprites(void)
             static int hloop=0,vloop=0;
             static bool onscreen=0;
             static int vquadoff=0;
-            static int hquadoff=0;
+            // A member rather than a static: it is set by a line of the first
+            // quadrant on the screen, so a sprite whose first quadrant has
+            // none uses the one an earlier sprite, or frame, left.
+            int &hquadoff=mHQuadOff;
 
             if(render)
             {

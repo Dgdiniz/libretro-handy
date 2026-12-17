@@ -99,6 +99,22 @@ int lss_printf(LSS_FILE *fp, const char *str)
    return copysize;
 }
 
+// Whether the state goes on with the block that the name begins. If it does,
+// the name is read; if not (a state that ends before it, or goes on with
+// another block), nothing is.
+bool lss_block(LSS_FILE *fp, const char *name)
+{
+   char found[32];
+   ULONG length=strlen(name);
+   ULONG at=fp->index;
+
+   if(length<=sizeof(found) && lss_read(found,sizeof(char),length,fp)==(int)length && memcmp(found,name,length)==0)
+      return true;
+
+   fp->index=at;
+   return false;
+}
+
 CSystem::CSystem(const char *gamefile,
                  const UBYTE *gamedata,
                  ULONG gamesize,
@@ -488,6 +504,11 @@ bool CSystem::ContextSave(LSS_FILE *fp)
    if(!mCpu->ContextSave(fp)) status=0;
    if(!mEEPROM->ContextSave(fp)) status=0;
 
+   // What the chips carry from one frame to the next that the blocks above
+   // leave out. It comes after all of them, so a state without it still loads
+   // as before, and a build that does not read it loads this state without it.
+   if(!mSusie->ContextSaveExtra(fp)) status=0;
+
    return status;
 }
 
@@ -557,6 +578,10 @@ bool CSystem::ContextLoad(LSS_FILE *fp)
       if(!mSusie->ContextLoad(fp)) status=0;
       if(!mCpu->ContextLoad(fp)) status=0;
       if(!mEEPROM->ContextLoad(fp)) status=0;
+
+      // A state saved without these blocks ends before them: what they hold
+      // is then left as the machine has it.
+      if(!mSusie->ContextLoadExtra(fp)) status=0;
 
       gAudioBufferPointer = 0;
    } else {

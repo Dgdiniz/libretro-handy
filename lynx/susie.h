@@ -323,6 +323,8 @@ class CSusie : public CLynxBase
       void	Reset(void);
       bool	ContextSave(LSS_FILE *fp);
       bool	ContextLoad(LSS_FILE *fp);
+      bool	ContextSaveExtra(LSS_FILE *fp);
+      bool	ContextLoadExtra(LSS_FILE *fp);
 
       UBYTE	Peek(ULONG addr);
       void	Poke(ULONG addr,UBYTE data);
@@ -421,6 +423,11 @@ class CSusie : public CLynxBase
       int			mEVERON;
 
       UBYTE		mPenIndex[16];	// SCB
+
+      // The horizontal direction of the first quadrant of a sprite, as
+      // PaintSprites() last took it: a quadrant drawn the other way is moved
+      // a pixel.
+      int			mHQuadOff;
 
       // Line rendering related variables
 
