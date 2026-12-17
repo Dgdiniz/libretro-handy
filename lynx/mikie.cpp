@@ -91,6 +91,9 @@ void CMikie::BlowOut(void)
    mikbuf.bass_freq(60);
    miksynth.volume(0.50);
    miksynth.treble_eq(0);
+
+   mLastLeftSample=0;
+   mLastRightSample=0;
 	
    Reset();
 }
@@ -759,6 +762,156 @@ bool CMikie::ContextLoad(LSS_FILE *fp)
    return 1;
 }
 
+// Saved as the number of lines drawn when no line is drawn until the next
+// frame begins: the display was set up after the current one began.
+#define DISPLAY_NOT_DRAWING 0xffffffff
+
+// The samples a sound buffer at this position holds: those not read yet,
+// then the tails of the last changes put into it, which reach
+// blip_buffer_extra_ samples further. The end of each frame reads every
+// finished sample, so between frames these are the tails alone, and the
+// size of a state does not change.
+static ULONG HeldSamples(blip_resampled_time_t offset)
+{
+   return (ULONG)(offset>>BLIP_BUFFER_ACCURACY)+blip_buffer_extra_;
+}
+
+// What ContextSave() leaves out of the chip: where the display has got to in
+// the frame and the picture it has drawn, the attenuation and panning
+// registers, the sound output between frames, and the bytes the serial port
+// has received but not passed on.
+bool CMikie::ContextSaveExtra(LSS_FILE *fp)
+{
+   if(!lss_printf(fp,"CMikie::ContextSaveExtra")) return 0;
+
+   // The display: the line counters, the address the next line is read from,
+   // and how many lines have been put in the picture since the frame began.
+   ULONG drawn=DISPLAY_NOT_DRAWING;
+   if(mpDisplayCurrent) {
+      long step=DisplayLineStep();
+      drawn=step?(ULONG)((mpDisplayCurrent-DisplayFrameStart())/step):0;
+   }
+   if(!lss_write(&mLynxLine,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_write(&mLynxLineDMACounter,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_write(&mLynxAddr,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_write(&drawn,sizeof(ULONG),1,fp)) return 0;
+
+   // The picture: a line stays in it until it is drawn again, and the end of
+   // a frame passes the whole picture on, so the lines drawn before the state
+   // was saved are part of the next picture. It is kept as the display drew
+   // it, in the rotation and pixel format the display was set up with.
+   ULONG row_bytes,rows=DisplayPictureRows(row_bytes);
+   ULONG picture=mpDisplayBits?rows*row_bytes:0;
+   if(!lss_write(&mDisplayRotate,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_write(&mDisplayFormat,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_write(&picture,sizeof(ULONG),1,fp)) return 0;
+   for(ULONG row=0;picture && row<rows;row++)
+      if(!lss_write(mpDisplayBits+row*mDisplayPitch,sizeof(UBYTE),row_bytes,fp)) return 0;
+
+   // The registers UpdateSound() mixes the channels with.
+   if(!lss_write(mAUDIO_ATTEN,sizeof(UBYTE),4,fp)) return 0;
+   if(!lss_write(&mPAN,sizeof(ULONG),1,fp)) return 0;
+
+   // The sound output: the level last put into each side, and for each
+   // buffer its position, the state of its filter and the samples it holds.
+   // Without them, the frames after a load start from cleared buffers.
+   if(!lss_write(&mLastLeftSample,sizeof(int),1,fp)) return 0;
+   if(!lss_write(&mLastRightSample,sizeof(int),1,fp)) return 0;
+   Blip_Buffer *outputs[3]={mikbuf.center(),mikbuf.left(),mikbuf.right()};
+   for(int loop=0;loop<3;loop++) {
+      Blip_Buffer *output=outputs[loop];
+      ULONG held=HeldSamples(output->offset_);
+      if(!lss_write(&output->offset_,sizeof(output->offset_),1,fp)) return 0;
+      if(!lss_write(&output->reader_accum_,sizeof(output->reader_accum_),1,fp)) return 0;
+      if(!lss_write(&held,sizeof(ULONG),1,fp)) return 0;
+      if(!lss_write(output->buffer_,sizeof(*output->buffer_),held,fp)) return 0;
+   }
+
+   // The bytes the serial port has received and not yet passed on.
+   if(!lss_write(mUART_Rx_input_queue,sizeof(int),UART_MAX_RX_QUEUE,fp)) return 0;
+   if(!lss_write(&mUART_Rx_input_ptr,sizeof(unsigned int),1,fp)) return 0;
+   if(!lss_write(&mUART_Rx_output_ptr,sizeof(unsigned int),1,fp)) return 0;
+   if(!lss_write(&mUART_Rx_waiting,sizeof(int),1,fp)) return 0;
+   if(!lss_write(&mUART_Rx_framing_error,sizeof(int),1,fp)) return 0;
+   if(!lss_write(&mUART_Rx_overun_error,sizeof(int),1,fp)) return 0;
+
+   return 1;
+}
+
+bool CMikie::ContextLoadExtra(LSS_FILE *fp)
+{
+   // A state that ends before this block leaves all of it as it is.
+   if(!lss_block(fp,"CMikie::ContextSaveExtra")) return 1;
+
+   ULONG line,counter,addr,drawn;
+   if(!lss_read(&line,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_read(&counter,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_read(&addr,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_read(&drawn,sizeof(ULONG),1,fp)) return 0;
+   // A frame puts no more lines in the picture than the screen has, so the
+   // picture is only drawn where a frame reaches.
+   if(counter>HANDY_SCREEN_HEIGHT) return 0;
+   if(drawn!=DISPLAY_NOT_DRAWING && drawn>HANDY_SCREEN_HEIGHT) return 0;
+   mLynxLine=line;
+   mLynxLineDMACounter=counter;
+   mLynxAddr=addr;
+   if(drawn==DISPLAY_NOT_DRAWING) mpDisplayCurrent=NULL;
+   else if(mpDisplayBits) mpDisplayCurrent=DisplayFrameStart()+(long)drawn*DisplayLineStep();
+
+   ULONG rotate,format,picture;
+   if(!lss_read(&rotate,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_read(&format,sizeof(ULONG),1,fp)) return 0;
+   if(!lss_read(&picture,sizeof(ULONG),1,fp)) return 0;
+   ULONG row_bytes,rows=DisplayPictureRows(row_bytes);
+   if(picture && mpDisplayBits && rotate==mDisplayRotate && format==mDisplayFormat && picture==rows*row_bytes) {
+      for(ULONG row=0;row<rows;row++)
+         if(!lss_read(mpDisplayBits+row*mDisplayPitch,sizeof(UBYTE),row_bytes,fp)) return 0;
+   } else {
+      // A picture drawn another way is left out: the display draws its own.
+      if(picture>fp->index_limit-fp->index) return 0;
+      fp->index+=picture;
+   }
+
+   if(!lss_read(mAUDIO_ATTEN,sizeof(UBYTE),4,fp)) return 0;
+   if(!lss_read(&mPAN,sizeof(ULONG),1,fp)) return 0;
+
+   if(!lss_read(&mLastLeftSample,sizeof(int),1,fp)) return 0;
+   if(!lss_read(&mLastRightSample,sizeof(int),1,fp)) return 0;
+   Blip_Buffer *outputs[3]={mikbuf.center(),mikbuf.left(),mikbuf.right()};
+   for(int loop=0;loop<3;loop++) {
+      Blip_Buffer *output=outputs[loop];
+      blip_resampled_time_t offset;
+      blip_long accum;
+      ULONG held;
+      if(!lss_read(&offset,sizeof(offset),1,fp)) return 0;
+      if(!lss_read(&accum,sizeof(accum),1,fp)) return 0;
+      if(!lss_read(&held,sizeof(ULONG),1,fp)) return 0;
+      // The samples must be the ones at that position, and fit the buffer
+      // (which ContextLoad() cleared).
+      if(held!=HeldSamples(offset) || held>(ULONG)(output->buffer_size_+blip_buffer_extra_)) return 0;
+      if(!lss_read(output->buffer_,sizeof(*output->buffer_),held,fp)) return 0;
+      output->offset_=offset;
+      output->reader_accum_=accum;
+   }
+
+   unsigned int input_ptr,output_ptr;
+   int waiting;
+   if(!lss_read(mUART_Rx_input_queue,sizeof(int),UART_MAX_RX_QUEUE,fp)) return 0;
+   if(!lss_read(&input_ptr,sizeof(unsigned int),1,fp)) return 0;
+   if(!lss_read(&output_ptr,sizeof(unsigned int),1,fp)) return 0;
+   if(!lss_read(&waiting,sizeof(int),1,fp)) return 0;
+   if(!lss_read(&mUART_Rx_framing_error,sizeof(int),1,fp)) return 0;
+   if(!lss_read(&mUART_Rx_overun_error,sizeof(int),1,fp)) return 0;
+   // The queue is read and written at these places.
+   if(input_ptr>=UART_MAX_RX_QUEUE || output_ptr>=UART_MAX_RX_QUEUE) return 0;
+   if(waiting<0 || waiting>UART_MAX_RX_QUEUE) return 0;
+   mUART_Rx_input_ptr=input_ptr;
+   mUART_Rx_output_ptr=output_ptr;
+   mUART_Rx_waiting=waiting;
+
+   return 1;
+}
+
 void CMikie::PresetForHomebrew(void)
 {
    //
@@ -1359,60 +1512,73 @@ ULONG CMikie::DisplayEndOfFrame(void)
    if(mpDisplayCallback) mpDisplayBits=(*mpDisplayCallback)(mDisplayCallbackObject);
 
    // Reinitialise the screen buffer pointer
-   // Make any necessary adjustment for rotation
-   switch(mDisplayRotate) {
-      case MIKIE_ROTATE_L:
-         mpDisplayCurrent=mpDisplayBits;
-         switch(mDisplayFormat) {
-            case MIKIE_PIXEL_FORMAT_8BPP:
-               mpDisplayCurrent+=1*(HANDY_SCREEN_HEIGHT-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_16BPP_BGR555:
-            case MIKIE_PIXEL_FORMAT_16BPP_555:
-            case MIKIE_PIXEL_FORMAT_16BPP_565:
-               mpDisplayCurrent+=2*(HANDY_SCREEN_HEIGHT-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_24BPP:
-               mpDisplayCurrent+=3*(HANDY_SCREEN_HEIGHT-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_32BPP:
-               mpDisplayCurrent+=4*(HANDY_SCREEN_HEIGHT-1);
-               break;
-            default:
-               break;
-         }
-         break;
-      case MIKIE_ROTATE_B:
-         mpDisplayCurrent=mpDisplayBits;
-         switch(mDisplayFormat) {
-            case MIKIE_PIXEL_FORMAT_8BPP:
-               mpDisplayCurrent+=1*(HANDY_SCREEN_HEIGHT*HANDY_SCREEN_WIDTH-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_16BPP_BGR555:
-            case MIKIE_PIXEL_FORMAT_16BPP_555:
-            case MIKIE_PIXEL_FORMAT_16BPP_565:
-               mpDisplayCurrent+=2*(HANDY_SCREEN_HEIGHT*HANDY_SCREEN_WIDTH-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_24BPP:
-               mpDisplayCurrent+=3*(HANDY_SCREEN_HEIGHT*HANDY_SCREEN_WIDTH-1);
-               break;
-            case MIKIE_PIXEL_FORMAT_32BPP:
-               mpDisplayCurrent+=4*(HANDY_SCREEN_HEIGHT*HANDY_SCREEN_WIDTH-1);
-               break;
-            default:
-               break;
-         }
-         break;
-      case MIKIE_ROTATE_R:
-         mpDisplayCurrent=mpDisplayBits+(mDisplayPitch*(HANDY_SCREEN_WIDTH-1));
-         break;
-      case MIKIE_NO_ROTATE:
-      default:
-         mpDisplayCurrent=mpDisplayBits;
-         break;
-   }
+   mpDisplayCurrent=DisplayFrameStart();
 
    return 0;
+}
+
+// The bytes one pixel of the picture takes in the display format.
+ULONG CMikie::DisplayPixelBytes(void)
+{
+   switch(mDisplayFormat) {
+      case MIKIE_PIXEL_FORMAT_8BPP:
+         return 1;
+      case MIKIE_PIXEL_FORMAT_16BPP_BGR555:
+      case MIKIE_PIXEL_FORMAT_16BPP_555:
+      case MIKIE_PIXEL_FORMAT_16BPP_565:
+         return 2;
+      case MIKIE_PIXEL_FORMAT_24BPP:
+         return 3;
+      case MIKIE_PIXEL_FORMAT_32BPP:
+         return 4;
+      default:
+         return 0;
+   }
+}
+
+// Where the first line of a frame goes in the picture: the corner the
+// rotation starts from.
+UBYTE* CMikie::DisplayFrameStart(void)
+{
+   switch(mDisplayRotate) {
+      case MIKIE_ROTATE_L:
+         return mpDisplayBits+DisplayPixelBytes()*(HANDY_SCREEN_HEIGHT-1);
+      case MIKIE_ROTATE_B:
+         return mpDisplayBits+DisplayPixelBytes()*(HANDY_SCREEN_HEIGHT*HANDY_SCREEN_WIDTH-1);
+      case MIKIE_ROTATE_R:
+         return mpDisplayBits+(mDisplayPitch*(HANDY_SCREEN_WIDTH-1));
+      case MIKIE_NO_ROTATE:
+      default:
+         return mpDisplayBits;
+   }
+}
+
+// How far the place in the picture moves from one line to the next, as
+// DisplayRenderLine() moves it.
+long CMikie::DisplayLineStep(void)
+{
+   switch(mDisplayRotate) {
+      case MIKIE_NO_ROTATE:
+         return (long)mDisplayPitch;
+      case MIKIE_ROTATE_L:
+         return -(long)DisplayPixelBytes();
+      case MIKIE_ROTATE_B:
+         return -(long)mDisplayPitch;
+      case MIKIE_ROTATE_R:
+         return (long)DisplayPixelBytes();
+      default:
+         return 0;
+   }
+}
+
+// How the picture lies in memory: rows the pitch apart, each holding a line
+// of the screen, or a column of it when the rotation turns the screen.
+ULONG CMikie::DisplayPictureRows(ULONG &row_bytes)
+{
+   bool turned=(mDisplayRotate==MIKIE_ROTATE_L || mDisplayRotate==MIKIE_ROTATE_R);
+
+   row_bytes=(turned?HANDY_SCREEN_HEIGHT:HANDY_SCREEN_WIDTH)*DisplayPixelBytes();
+   return turned?HANDY_SCREEN_WIDTH:HANDY_SCREEN_HEIGHT;
 }
 
 void	CMikie::AudioEndOfFrame(void)
@@ -3575,8 +3741,9 @@ inline void CMikie::UpdateSound(void)
       }
    }
 
-   static int last_lsample = 0;
-   static int last_rsample = 0;
+   // Members rather than statics, so that a state keeps them.
+   int &last_lsample = mLastLeftSample;
+   int &last_rsample = mLastRightSample;
 
    if(cur_lsample != last_lsample) {
       miksynth.offset_inline((gSystemCycleCount - gAudioLastUpdateCycle) / 4, cur_lsample - last_lsample, mikbuf.left());

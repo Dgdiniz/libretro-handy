@@ -178,6 +178,8 @@ class CMikie : public CLynxBase
 
       bool	ContextSave(LSS_FILE *fp);
       bool	ContextLoad(LSS_FILE *fp);
+      bool	ContextSaveExtra(LSS_FILE *fp);
+      bool	ContextLoadExtra(LSS_FILE *fp);
       void	Reset(void);
 
       UBYTE	Peek(ULONG addr);
@@ -199,6 +201,10 @@ class CMikie : public CLynxBase
 
       ULONG	DisplayRenderLine(void);
       ULONG	DisplayEndOfFrame(void);
+      ULONG	DisplayPixelBytes(void);
+      UBYTE*	DisplayFrameStart(void);
+      long	DisplayLineStep(void);
+      ULONG	DisplayPictureRows(ULONG &row_bytes);
       void	AudioEndOfFrame(void);
 
       inline void SetCPUSleep(void) {gSystemCPUSleep=TRUE;};
@@ -392,6 +398,11 @@ class CMikie : public CLynxBase
       UBYTE           mAUDIO_ATTEN[4];
       ULONG		mSTEREO;
       ULONG		mPAN;
+
+      // The level last put into each side of the sound output: the next
+      // change is put in as the difference from it.
+      int			mLastLeftSample;
+      int			mLastRightSample;
 
       //
       // Serial related variables

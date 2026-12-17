@@ -507,6 +507,7 @@ bool CSystem::ContextSave(LSS_FILE *fp)
    // What the chips carry from one frame to the next that the blocks above
    // leave out. It comes after all of them, so a state without it still loads
    // as before, and a build that does not read it loads this state without it.
+   if(!mMikie->ContextSaveExtra(fp)) status=0;
    if(!mSusie->ContextSaveExtra(fp)) status=0;
 
    return status;
@@ -581,6 +582,7 @@ bool CSystem::ContextLoad(LSS_FILE *fp)
 
       // A state saved without these blocks ends before them: what they hold
       // is then left as the machine has it.
+      if(!mMikie->ContextLoadExtra(fp)) status=0;
       if(!mSusie->ContextLoadExtra(fp)) status=0;
 
       gAudioBufferPointer = 0;
