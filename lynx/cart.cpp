@@ -433,7 +433,9 @@ inline UBYTE CCart::Peek(ULONG addr)
 
 void CCart::CartAddressStrobe(bool strobe)
 {
-   static int last_strobe=0;
+   // The level before this write is the one the cart holds in mStrobe, which
+   // a state keeps: a copy of it kept here would not follow a loaded state.
+   ULONG last_strobe=mStrobe;
 
    mStrobe=strobe;
 
@@ -450,7 +452,6 @@ void CCart::CartAddressStrobe(bool strobe)
       mShifter+=mAddrData?1:0;
       mShifter&=0xff;
    }
-   last_strobe=mStrobe;
 }
 
 void CCart::CartAddressData(bool data)
