@@ -1100,12 +1100,92 @@ void retro_run(void)
    gAudioBufferPointer = 0;
 }
 
+/* The rotation this frontend gives the screen, and the last level of the
+ * Select button that turns it, go in a block after the emulator's state: a
+ * state loaded is shown and read the way it was saved, and a rollback that
+ * runs a press of Select again turns the screen once. A state without the
+ * block (one saved before it) leaves them as they are. */
+#define ROTATION_BLOCK_NAME   "libretro::rotation"
+#define ROTATION_BLOCK_FIELDS 5
+#define ROTATION_BLOCK_SIZE   (sizeof(ROTATION_BLOCK_NAME) - 1 + ROTATION_BLOCK_FIELDS * sizeof(ULONG))
+
+static bool rotation_save(LSS_FILE *fp)
+{
+   ULONG fields[ROTATION_BLOCK_FIELDS] = {
+      lynx_rot, (ULONG)lynx_rotation_pending, lynx_rotation_button_down ? 1u : 0u,
+      lynx_width, lynx_height
+   };
+
+   if (fp->index + ROTATION_BLOCK_SIZE > fp->index_limit)
+      return false;
+   lss_printf(fp, ROTATION_BLOCK_NAME);
+   lss_write(fields, sizeof(ULONG), ROTATION_BLOCK_FIELDS, fp);
+   return true;
+}
+
+/* The block of a state, or NULL. It is the last thing in the state, and is
+ * read before the rest so that the picture the state carries, kept in the
+ * rotation it was drawn in, is taken back. */
+static const UBYTE *rotation_block(const void *data, size_t size)
+{
+   const UBYTE *block;
+
+   if (size < ROTATION_BLOCK_SIZE)
+      return NULL;
+   block = (const UBYTE *)data + size - ROTATION_BLOCK_SIZE;
+   if (memcmp(block, ROTATION_BLOCK_NAME, sizeof(ROTATION_BLOCK_NAME) - 1))
+      return NULL;
+   return block;
+}
+
+static void rotation_restore(const ULONG *fields)
+{
+   uint8_t shown_width  = lynx_width;
+   uint8_t shown_height = lynx_height;
+   ULONG width          = fields[3];
+   ULONG height         = fields[4];
+
+   if (fields[0] != lynx_rot)
+   {
+      bool video_was_enabled = video_out_enabled;
+
+      /* lynx_rotate() takes a rotation it does not know for none, and draws
+       * through lynx_display_callback(), which must not hand out a frame */
+      lynx_rot          = (uint8_t)fields[0];
+      video_out_enabled = false;
+      lynx_rotate();
+      video_out_enabled = video_was_enabled;
+   }
+
+   lynx_rotation_pending     = fields[1] <= ROTATION_PENDING_FRONTEND ?
+         (lynx_rotation_pending_t)fields[1] : ROTATION_PENDING_NONE;
+   lynx_rotation_button_down = fields[2] != 0;
+
+   /* The size of the picture the frames go on drawing. A frontend that was
+    * told another size is told this one with the next picture. */
+   if ((width == RETRO_LYNX_WIDTH  && height == RETRO_LYNX_HEIGHT) ||
+       (width == RETRO_LYNX_HEIGHT && height == RETRO_LYNX_WIDTH))
+   {
+      lynx_width  = (uint8_t)width;
+      lynx_height = (uint8_t)height;
+   }
+   if (lynx_rotation_pending == ROTATION_PENDING_NONE &&
+       (lynx_width != shown_width || lynx_height != shown_height))
+   {
+      lynx_width_next       = lynx_width;
+      lynx_height_next      = lynx_height;
+      lynx_width            = shown_width;
+      lynx_height           = shown_height;
+      lynx_rotation_pending = ROTATION_PENDING_FRONTEND;
+   }
+}
+
 size_t retro_serialize_size(void)
 {
    if(!lynx)
       return 0;
 
-   return lynx->ContextSize();
+   return lynx->ContextSize() + ROTATION_BLOCK_SIZE;
 }
 
 bool retro_serialize(void *data, size_t size)
@@ -1120,12 +1200,17 @@ bool retro_serialize(void *data, size_t size)
    fp.index_limit = size;
    fp.nul_stream  = 0;
 
-   return lynx->ContextSave(&fp);
+   if (!lynx->ContextSave(&fp))
+      return false;
+   return rotation_save(&fp);
 }
 
 bool retro_unserialize(const void *data, size_t size)
 {
    LSS_FILE fp;
+   const UBYTE *block;
+   ULONG fields[ROTATION_BLOCK_FIELDS];
+   ULONG before[ROTATION_BLOCK_FIELDS];
 
    if(!lynx)
       return false;
@@ -1135,7 +1220,25 @@ bool retro_unserialize(const void *data, size_t size)
    fp.index_limit = size;
    fp.nul_stream  = 0;
 
-   return lynx->ContextLoad(&fp);
+   block = rotation_block(data, size);
+   if (block)
+   {
+      memcpy(fields, block + sizeof(ROTATION_BLOCK_NAME) - 1, sizeof(fields));
+      before[0] = lynx_rot;
+      before[1] = (ULONG)lynx_rotation_pending;
+      before[2] = lynx_rotation_button_down ? 1u : 0u;
+      before[3] = lynx_width;
+      before[4] = lynx_height;
+      rotation_restore(fields);
+      fp.index_limit = size - ROTATION_BLOCK_SIZE;
+   }
+
+   if (lynx->ContextLoad(&fp))
+      return true;
+   /* A state that does not load leaves the rotation as it was */
+   if (block)
+      rotation_restore(before);
+   return false;
 }
 
 bool retro_load_game(const struct retro_game_info *info)
