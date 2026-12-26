@@ -1399,6 +1399,10 @@ void *retro_get_memory_data(unsigned type)
 {
    if (lynx && type == RETRO_MEMORY_SYSTEM_RAM)
       return lynx->GetRamPointer();
+   /* What a game saves: the EEPROM of a cartridge that has one, the bytes
+    * its .eeprom file holds. */
+   if (lynx && type == RETRO_MEMORY_SAVE_RAM)
+      return lynx->mEEPROM->Bytes();
    return NULL;
 }
 
@@ -1406,5 +1410,7 @@ size_t retro_get_memory_size(unsigned type)
 {
    if (type == RETRO_MEMORY_SYSTEM_RAM)
       return 1024 * 64;
+   if (lynx && type == RETRO_MEMORY_SAVE_RAM && lynx->mEEPROM->Bytes())
+      return lynx->mEEPROM->Size();
    return 0;
 }

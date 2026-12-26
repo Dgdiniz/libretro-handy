@@ -56,7 +56,7 @@ void CEEPROM::Load(void)
    {
       handy_log(RETRO_LOG_INFO, "EEPROM LOAD %s\n", filename);
       memset(romdata, 0xff, sizeof(romdata));
-      filestream_read(fe, romdata, 1024);
+      filestream_read(fe, romdata, sizeof(romdata));
       filestream_close(fe);
    }
 }

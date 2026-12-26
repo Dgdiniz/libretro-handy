@@ -48,6 +48,9 @@ public:
    };
    void SetEEPROMType(UBYTE b);
    int Size(void);
+   // The bytes the .eeprom file holds, Size() of them; NULL for a cartridge
+   // with no EEPROM.
+   UBYTE *Bytes(void){ return (type&0x7) ? (UBYTE*)romdata : NULL; };
    void InitFrom(char *data,int count){ memcpy(romdata,data,__min(count,Size()));};
 
    void Poke(ULONG addr,UBYTE data) { };
